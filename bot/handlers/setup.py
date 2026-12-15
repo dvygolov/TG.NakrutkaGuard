@@ -1,6 +1,7 @@
 from typing import Optional, List, Callable, Awaitable, Any, Dict, Set
 from aiogram import Router, F, Bot
-from aiogram.filters import Command
+from aiogram.dispatcher.event.bases import SkipHandler
+from aiogram.filters import Command, StateFilter
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, ChatPermissions
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -17,6 +18,20 @@ router = Router()
 OFF_KEYWORDS = {"off", "disable", "none", "0"}
 BAN_PICKER_TTL_SECONDS = 60 * 30
 ban_picker_sessions: Dict[str, Dict[str, Any]] = {}
+
+
+async def _is_command_message(message: Message) -> bool:
+    """True, если сообщение является командой (начинается с '/')."""
+    return (message.text or "").strip().startswith("/")
+
+
+async def _accept_setting_input(message: Message) -> bool:
+    """Пропускать в хендлеры ввода настроек только не-команды.
+
+    Иначе команда вроде /stats, отправленная во время ожидания текста
+    (например, текста правил), сохраняется как значение настройки.
+    """
+    return not await _is_command_message(message)
 
 
 async def _is_group_chat(bot, chat_id: int) -> bool:
@@ -961,7 +976,7 @@ async def start_add_chat(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@router.message(AddChatStates.waiting_for_chat_id)
+@router.message(AddChatStates.waiting_for_chat_id, _accept_setting_input)
 async def process_chat_id(message: Message, state: FSMContext):
     """Обработать добавление чата"""
     if not is_admin(message.from_user.id):
@@ -1047,7 +1062,7 @@ async def start_set_stopwords(callback: CallbackQuery, state: FSMContext):
     await state.set_state(StopWordsStates.waiting_for_words)
 
 
-@router.message(StopWordsStates.waiting_for_words)
+@router.message(StopWordsStates.waiting_for_words, _accept_setting_input)
 async def process_stop_words(message: Message, state: FSMContext):
     """Сохранить стоп-слова"""
     await _process_text_setting_input(
@@ -1087,7 +1102,7 @@ async def start_set_welcome(callback: CallbackQuery, state: FSMContext):
     await state.set_state(TextSettingsStates.waiting_for_welcome)
 
 
-@router.message(TextSettingsStates.waiting_for_welcome)
+@router.message(TextSettingsStates.waiting_for_welcome, _accept_setting_input)
 async def process_welcome_message(message: Message, state: FSMContext):
     """Сохранить новое приветствие"""
     async def _parse(message: Message) -> Optional[str]:
@@ -1133,7 +1148,7 @@ async def start_set_rules(callback: CallbackQuery, state: FSMContext):
     await state.set_state(TextSettingsStates.waiting_for_rules)
 
 
-@router.message(TextSettingsStates.waiting_for_rules)
+@router.message(TextSettingsStates.waiting_for_rules, _accept_setting_input)
 async def process_rules_message(message: Message, state: FSMContext):
     """Сохранить текст правил"""
     async def _parse(message: Message) -> Optional[str]:
@@ -1517,7 +1532,7 @@ async def start_set_threshold(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@router.message(ChangeSettingsStates.waiting_for_threshold)
+@router.message(ChangeSettingsStates.waiting_for_threshold, _accept_setting_input)
 async def process_threshold(message: Message, state: FSMContext):
     """Обработать новый порог"""
     if not is_admin(message.from_user.id):
@@ -1560,7 +1575,7 @@ async def start_set_window(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@router.message(ChangeSettingsStates.waiting_for_window)
+@router.message(ChangeSettingsStates.waiting_for_window, _accept_setting_input)
 async def process_window(message: Message, state: FSMContext):
     """Обработать новое окно"""
     if not is_admin(message.from_user.id):
@@ -1587,7 +1602,7 @@ async def process_window(message: Message, state: FSMContext):
     await state.clear()
 
 
-@router.message(ChangeSettingsStates.waiting_for_scoring_threshold)
+@router.message(ChangeSettingsStates.waiting_for_scoring_threshold, _accept_setting_input)
 async def process_scoring_threshold(message: Message, state: FSMContext, bot: Bot):
     """Обработать новый порог скоринга"""
     from bot.utils.telegram_helper import get_linked_chat_id
@@ -1634,3 +1649,21 @@ async def process_scoring_threshold(message: Message, state: FSMContext, bot: Bo
     )
     
     await state.clear()
+
+
+@router.message(
+    StateFilter(
+        AddChatStates.waiting_for_chat_id,
+        StopWordsStates.waiting_for_words,
+        TextSettingsStates.waiting_for_welcome,
+        TextSettingsStates.waiting_for_rules,
+        ChangeSettingsStates.waiting_for_threshold,
+        ChangeSettingsStates.waiting_for_window,
+        ChangeSettingsStates.waiting_for_scoring_threshold,
+    ),
+    _is_command_message,
+)
+async def skip_setting_input_on_command(message: Message, state: FSMContext):
+    """Команда во время ввода настройки отменяет ввод и обрабатывается как обычно."""
+    await state.clear()
+    raise SkipHandler()
